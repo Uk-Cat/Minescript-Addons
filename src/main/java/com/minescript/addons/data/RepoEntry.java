@@ -21,6 +21,7 @@ public class RepoEntry {
     private boolean filesLoaded;
     private boolean loading;
     private String loadError;
+    private boolean infoFetched;
 
     public RepoEntry() {
         this.files = new ArrayList<>();
@@ -38,7 +39,15 @@ public class RepoEntry {
     public String getName() { return name; }
     public String getUrl() { return url; }
     public String getDescription() { return description; }
-    public String getAuthor() { return author; }
+    /** Fetched author, falling back to the owner segment of the GitHub URL (identical in practice,
+     *  so the author can be displayed before/without any network fetch). */
+    public String getAuthor() {
+        if (author != null && !author.isEmpty()) return author;
+        String owner = url == null ? null : getOwner();
+        return owner != null ? owner : "";
+    }
+    public boolean isInfoFetched() { return infoFetched; }
+    public void setInfoFetched(boolean infoFetched) { this.infoFetched = infoFetched; }
     public String getRef() { return ref; }
     public String getPath() { return path; }
 

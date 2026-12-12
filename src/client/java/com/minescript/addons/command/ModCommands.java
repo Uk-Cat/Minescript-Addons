@@ -253,12 +253,17 @@ public class ModCommands {
         java.util.concurrent.atomic.AtomicInteger updated = new java.util.concurrent.atomic.AtomicInteger();
         java.util.concurrent.atomic.AtomicInteger upToDate = new java.util.concurrent.atomic.AtomicInteger();
         java.util.concurrent.atomic.AtomicInteger failed = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger locallyModifiedSkipped = new java.util.concurrent.atomic.AtomicInteger();
 
         for (RepoEntry repo : targets) {
             checks.add(UpdateManager.checkRepoForUpdates(repo, config, folder).thenCompose(infos -> {
                 List<CompletableFuture<GitHubAPI.DownloadResult>> ups = new ArrayList<>();
                 for (UpdateManager.UpdateInfo info : infos) {
-                    if (info.installed() && info.updateAvailable()) {
+                    if (info.installed() && info.updateAvailable() && info.locallyModified()) {
+                        // Never clobber local edits silently; the GUI offers an explicit overwrite confirm.
+                        locallyModifiedSkipped.incrementAndGet();
+                        source.sendError(Component.literal("Skipped (locally modified, update manually via GUI): " + info.remoteFile().getName()));
+                    } else if (info.installed() && info.updateAvailable()) {
                         ups.add(UpdateManager.updateFile(repo, info.remoteFile(), config, folder));
                     } else if (info.installed()) {
                         upToDate.incrementAndGet();
@@ -284,7 +289,8 @@ public class ModCommands {
         CompletableFuture.allOf(checks.toArray(new CompletableFuture[0])).thenRun(() -> {
             source.sendFeedback(Component.literal(
                 "Update check done: " + updated.get() + " updated, "
-                    + upToDate.get() + " up to date, " + failed.get() + " failed"));
+                    + upToDate.get() + " up to date, " + failed.get() + " failed"
+                    + (locallyModifiedSkipped.get() > 0 ? ", " + locallyModifiedSkipped.get() + " skipped (locally modified)" : "")));
         });
     }
 }

@@ -36,8 +36,10 @@ public class UpdateManager {
             if (installed) {
                 localHash = FileHasher.sha256(scriptFolder.resolve(name));
                 String baseline = stored != null ? stored.getLocalHash() : "";
-                locallyModified = !baseline.isEmpty() && !localHash.isEmpty() && !baseline.equals(localHash)
-                    && (storedSha.isEmpty() || storedSha.equals(remote.getSha()));
+                // Locally modified whenever the on-disk hash differs from the install-time
+                // baseline, regardless of whether the remote also changed. (Previously this
+                // was suppressed when an update existed, hiding edits right when warning matters.)
+                locallyModified = !baseline.isEmpty() && !localHash.isEmpty() && !baseline.equals(localHash);
             }
             boolean updateAvailable;
             if (!installed) {

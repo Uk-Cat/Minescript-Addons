@@ -19,11 +19,11 @@ public abstract class JobMixin {
 
     @Inject(method = "processStderr(Ljava/lang/String;)V", at = @At("HEAD"))
     private void onProcessStderr(String text, CallbackInfo ci) {
-        MinescriptErrorHandler.onJobStderr(jobId, command.command(), text);
+        MinescriptErrorHandler.onJobStderr(jobId, command.command(), text, this);
     }
 
     @Inject(method = "logJobException(Ljava/lang/Exception;)V", at = @At("HEAD"))
     private void onLogJobException(Exception e, CallbackInfo ci) {
-        MinescriptErrorHandler.onJobException(jobId, command.command(), e);
+        MinescriptErrorHandler.onJobException(jobId, command.command(), e, this);
     }
 }

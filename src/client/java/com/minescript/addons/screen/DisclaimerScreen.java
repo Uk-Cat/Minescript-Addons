@@ -7,7 +7,10 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
 public class DisclaimerScreen extends Screen {
+    /** Screen shown after accepting (the addon manager). */
     private final Screen parent;
+    /** Screen shown after declining (where the user came from). */
+    private final Screen declineTarget;
     private final ModConfig config;
     private int scrollOffset;
 
@@ -58,8 +61,13 @@ public class DisclaimerScreen extends Screen {
     };
 
     public DisclaimerScreen(Screen parent, ModConfig config) {
+        this(parent, parent, config);
+    }
+
+    public DisclaimerScreen(Screen parent, Screen declineTarget, ModConfig config) {
         super(Component.literal("Disclaimer & Terms of Service"));
         this.parent = parent;
+        this.declineTarget = declineTarget;
         this.config = config;
     }
 
@@ -77,7 +85,7 @@ public class DisclaimerScreen extends Screen {
 
         addRenderableWidget(Button.builder(
             Component.literal("Decline"),
-            btn -> minecraft.setScreen(parent)
+            btn -> minecraft.setScreen(declineTarget)
         ).bounds(width / 2 + 30, height - 30, 60, 20).build());
     }
 

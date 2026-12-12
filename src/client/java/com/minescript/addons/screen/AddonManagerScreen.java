@@ -13,7 +13,6 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.MouseButtonEvent;
-import net.minecraft.client.input.MouseButtonInfo;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
@@ -47,6 +46,8 @@ public class AddonManagerScreen extends Screen {
     private final Map<String, List<ScriptFile>> fileCache = new HashMap<>();
     private final Set<RepoEntry> expandedRepos = new HashSet<>();
     private final Set<String> downloadingUrls = new HashSet<>();
+    /** URLs armed for overwrite of a locally-modified file (first click warns, second click proceeds). */
+    private final Set<String> overwriteArmedUrls = new HashSet<>();
 
     private Component statusMessage;
     private int statusTimer;
@@ -74,6 +75,7 @@ public class AddonManagerScreen extends Screen {
     protected void init() {
         super.init();
         clearWidgets();
+        loadMissingRepoInfo();
         computeLayout();
         int bottomY = height - BOTTOM_Y_OFFSET;
         int btnW = 110, btnR = 70, btnC = 60;
@@ -178,7 +180,7 @@ public class AddonManagerScreen extends Screen {
                 }
 
                 if (expandedRepos.contains(repo)) {
-                    List<ScriptFile> files = fileCache.get(repo.getUrl());
+                    List<ScriptFile> files = filesFor(repo);
                     if (files != null) {
                         int fy = yPos + 46 + 12;
                         for (ScriptFile file : files) {
@@ -193,6 +195,7 @@ public class AddonManagerScreen extends Screen {
                                 || config.getInstalledScripts().containsKey(file.getName());
                             boolean needsUpdate = installed && config.isUpdateAvailable(file.getName(), file.getSha());
                             String dlLabel = dling ? "..."
+                                : needsUpdate && overwriteArmedUrls.contains(file.getDownloadUrl()) ? "Overwrite?"
                                 : needsUpdate ? Component.translatable("text.minescript-addons.update").getString()
                                 : Component.translatable("text.minescript-addons.download").getString();
 
@@ -281,7 +284,7 @@ public class AddonManagerScreen extends Screen {
                 int contextTop = yPos + 46;
 
                 if (expandedRepos.contains(repo)) {
-                    List<ScriptFile> files = fileCache.get(repo.getUrl());
+                    List<ScriptFile> files = filesFor(repo);
 
                     if (repo.isLoading()) {
                         gui.drawString(font, Component.translatable("text.minescript-addons.loading"),
@@ -358,7 +361,7 @@ public class AddonManagerScreen extends Screen {
     private int getCardHeight(RepoEntry repo) {
         int base = 46;
         if (expandedRepos.contains(repo)) {
-            List<ScriptFile> files = fileCache.get(repo.getUrl());
+            List<ScriptFile> files = filesFor(repo);
             if (files != null && !files.isEmpty()) {
                 base += 12 + files.size() * 22;
             } else {
@@ -378,6 +381,36 @@ public class AddonManagerScreen extends Screen {
             }
         }
         rebuildCardButtons();
+    }
+
+    /**
+     * Kick off author/description fetches for repos that don't have them yet, so cards
+     * show the author immediately instead of only after expanding the repo. Requests are
+     * deduplicated/cached in GitHubAPI + on the shared RepoEntry, so this is a no-op
+     * for repos already fetched this session.
+     */
+    private void loadMissingRepoInfo() {
+        for (RepoEntry repo : allRepos) {
+            if (repo.isInfoFetched()) continue;
+            GitHubAPI.ensureRepoInfo(repo).whenComplete((updated, error) -> {
+                Minecraft client = Minecraft.getInstance();
+                if (client != null) {
+                    client.execute(() -> {
+                        if (client.screen == this) rebuildCardButtons();
+                    });
+                }
+            });
+        }
+    }
+
+    /** File list for a repo, seeding this screen's cache from the shared RepoEntry cache. */
+    private List<ScriptFile> filesFor(RepoEntry repo) {
+        List<ScriptFile> files = fileCache.get(repo.getUrl());
+        if (files == null && repo.isFilesLoaded()) {
+            files = repo.getFiles();
+            if (files != null) fileCache.put(repo.getUrl(), files);
+        }
+        return files;
     }
 
     private void loadFiles(RepoEntry repo) {
@@ -422,12 +455,21 @@ public class AddonManagerScreen extends Screen {
     private void updateFile(RepoEntry repo, ScriptFile file) {
         String url = file.getDownloadUrl();
         if (downloadingUrls.contains(url)) return;
+        Path folder = ScriptManager.getScriptFolder(config.getScriptFolder());
+        if (config.isLocallyModified(file.getName(), folder) && !overwriteArmedUrls.contains(url)) {
+            // First click on a locally-modified file only arms the overwrite; second click confirms.
+            overwriteArmedUrls.add(url);
+            setStatus(Component.literal("§eLocally modified — click Overwrite? again to replace your edits"));
+            rebuildCardButtons();
+            return;
+        }
         downloadingUrls.add(url);
         rebuildCardButtons();
 
-        UpdateManager.updateFile(repo, file, config, ScriptManager.getScriptFolder(config.getScriptFolder()))
+        UpdateManager.updateFile(repo, file, config, folder)
             .whenComplete((result, error) -> {
                 downloadingUrls.remove(url);
+                overwriteArmedUrls.remove(url);
                 if (error != null) {
                     setStatus(Component.literal("§c" + error.getMessage()));
                 } else if (result.success()) {

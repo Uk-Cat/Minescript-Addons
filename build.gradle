@@ -46,8 +46,9 @@ dependencies {
 
 	// Minescript - mixin targets for direct error source access.
 	// At runtime, the real Minescript mod provides these classes.
-	// For compilation, stubs are in stubs/classes/; replace with the real Minescript jar when available.
-	compileOnly files('stubs/classes', 'libs/minescript-fabric-5.0.jar')
+	// For compilation, prebuilt stubs are in stubs/classes/ (sources in stubs/java/).
+	// To compile against the real Minescript jar instead, add it here.
+	compileOnly files('stubs/classes')
 }
 
 processResources {

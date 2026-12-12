@@ -6,6 +6,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.minescript.addons.data.RepoEntry;
 import com.minescript.addons.data.RepoEntry.ScriptFile;
+import com.minescript.addons.manager.AtomicFileWriter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -19,7 +20,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -31,9 +34,105 @@ public class GitHubAPI {
     private static final List<String> SCRIPT_EXTENSIONS = List.of(".py", ".pyj");
 
     private static final ExecutorService EXECUTOR = Executors.newFixedThreadPool(3);
+    private static final Set<String> INFO_IN_FLIGHT = ConcurrentHashMap.newKeySet();
+
+    /**
+     * Fetch author/description for a repo once (deduplicated while in flight, cached on the
+     * shared RepoEntry afterwards). Lets the manager UI show the author without first
+     * expanding the repo to list its files. Failures are swallowed (retry next open).
+     */
+    public static CompletableFuture<RepoEntry> ensureRepoInfo(RepoEntry repo) {
+        if (repo.isInfoFetched()) {
+            return CompletableFuture.completedFuture(repo);
+        }
+        String url = repo.getUrl();
+        if (url != null && !INFO_IN_FLIGHT.add(url)) {
+            return CompletableFuture.completedFuture(repo);
+        }
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                fetchRepoInfo(repo.getOwner(), repo.getRepo(), repo);
+            } catch (Exception e) {
+                LOGGER.debug("Repo info fetch failed for {}: {}", repo.getName(), e.getMessage());
+            } finally {
+                if (url != null) INFO_IN_FLIGHT.remove(url);
+            }
+            return repo;
+        }, EXECUTOR);
+    }
 
     public static CompletableFuture<List<ScriptFile>> listScriptFiles(RepoEntry repo) {
         return CompletableFuture.supplyAsync(() -> {
+            String owner = repo.getOwner();
+            String repoName = repo.getRepo();
+            if (owner == null || repoName == null) {
+                throw new IllegalArgumentException("Invalid GitHub URL: " + repo.getUrl());
+            }
+            try {
+                if (!repo.isInfoFetched()) {
+                    fetchRepoInfo(owner, repoName, repo);
+                }
+            } catch (Exception e) {
+                throw new RuntimeException("Failed to fetch repo info: " + e.getMessage(), e);
+            }
+            // Fast path: one Git Trees API request per repo (vs one Contents request per directory).
+            // Falls back to per-directory Contents listing when the tree is truncated
+            // (very large repos) or the Trees endpoint is unavailable.
+            List<ScriptFile> viaTrees = listViaTrees(owner, repoName, repo.getApiRef(), repo.getApiPath());
+            if (viaTrees != null) {
+                LOGGER.info("Found {} script files in {} (trees API)", viaTrees.size(), repo.getName());
+                return viaTrees;
+            }
+            LOGGER.info("Falling back to Contents API listing for {}", repo.getName());
+            return listViaContents(repo);
+        }, EXECUTOR);
+    }
+
+    /**
+     * @return script files from a single recursive Trees API call, or {@code null} to fall back
+     *         to the Contents API (non-200 response, truncated tree, or any failure).
+     *         Blob SHAs from the Trees API are identical to Contents API SHAs, so update
+     *         comparisons against previously stored SHAs remain valid.
+     */
+    private static List<ScriptFile> listViaTrees(String owner, String repoName, String ref, String path) {
+        try {
+            String apiUrl = API_BASE + "/repos/" + owner + "/" + repoName
+                + "/git/trees/" + encodePath(ref) + "?recursive=1";
+            HttpURLConnection conn = (HttpURLConnection) URI.create(apiUrl).toURL().openConnection();
+            conn.setRequestProperty("User-Agent", USER_AGENT);
+            conn.setRequestProperty("Accept", "application/vnd.github.v3+json");
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(15000);
+            if (conn.getResponseCode() != 200) {
+                LOGGER.debug("Trees API returned {} for {}/{}", conn.getResponseCode(), owner, repoName);
+                return null;
+            }
+            JsonObject json = JsonParser.parseString(readStream(conn.getInputStream())).getAsJsonObject();
+            if (json.has("truncated") && json.get("truncated").getAsBoolean()) {
+                return null;
+            }
+            String prefix = path == null ? "" : path;
+            List<ScriptFile> result = new ArrayList<>();
+            for (JsonElement el : json.getAsJsonArray("tree")) {
+                JsonObject obj = el.getAsJsonObject();
+                if (!"blob".equals(obj.get("type").getAsString())) continue;
+                String entryPath = obj.get("path").getAsString();
+                if (!prefix.isEmpty() && !entryPath.equals(prefix) && !entryPath.startsWith(prefix + "/")) continue;
+                String name = entryPath.substring(entryPath.lastIndexOf('/') + 1);
+                if (!isScriptFile(name)) continue;
+                String downloadUrl = RAW_BASE + "/" + owner + "/" + repoName + "/"
+                    + encodePath(ref) + "/" + encodePath(entryPath);
+                long size = obj.has("size") && !obj.get("size").isJsonNull() ? obj.get("size").getAsLong() : 0;
+                result.add(new ScriptFile(name, downloadUrl, size, getStringOrEmpty(obj, "sha")));
+            }
+            return result;
+        } catch (Exception e) {
+            LOGGER.debug("Trees API listing failed for {}/{}: {}", owner, repoName, e.getMessage());
+            return null;
+        }
+    }
+
+    private static List<ScriptFile> listViaContents(RepoEntry repo) {
             String owner = repo.getOwner();
             String repoName = repo.getRepo();
             String ref = repo.getApiRef();
@@ -46,10 +145,6 @@ public class GitHubAPI {
             List<ScriptFile> result = new ArrayList<>();
 
             try {
-                if (repo.getDescription().isEmpty()) {
-                    fetchRepoInfo(owner, repoName, repo);
-                }
-
                 String apiUrl = API_BASE + "/repos/" + owner + "/" + repoName
                     + "/contents/" + encodePath(path)
                     + "?ref=" + URLEncoder.encode(ref, StandardCharsets.UTF_8);
@@ -105,7 +200,6 @@ public class GitHubAPI {
             }
 
             return result;
-        }, EXECUTOR);
     }
 
     public static CompletableFuture<RepoEntry> fetchAndPopulateRepo(RepoEntry repo) {
@@ -150,6 +244,9 @@ public class GitHubAPI {
         if (json.has("owner") && json.getAsJsonObject("owner").has("login")) {
             repo.setAuthor(json.getAsJsonObject("owner").get("login").getAsString());
         }
+        // Mark fetched even when description/author were absent, so desc-less repos
+        // aren't refetched on every file listing.
+        repo.setInfoFetched(true);
         LOGGER.info("Fetched repo info for {}: desc='{}' author='{}'",
             repo.getName(), repo.getDescription(), repo.getAuthor());
     }
@@ -250,13 +347,31 @@ public class GitHubAPI {
 
                 Files.createDirectories(targetFolder);
 
-                try (InputStream in = conn.getInputStream();
-                     OutputStream out = Files.newOutputStream(targetFile)) {
-                    byte[] buffer = new byte[8192];
-                    int len;
-                    while ((len = in.read(buffer)) != -1) {
-                        out.write(buffer, 0, len);
+                // Stream to a temp file in the same folder, then move it into place.
+                // A failed/interrupted download never truncates an existing script.
+                Path tmp = AtomicFileWriter.createTempIn(targetFolder);
+                try {
+                    try (InputStream in = conn.getInputStream();
+                         OutputStream out = Files.newOutputStream(tmp)) {
+                        byte[] buffer = new byte[8192];
+                        int len;
+                        while ((len = in.read(buffer)) != -1) {
+                            out.write(buffer, 0, len);
+                        }
                     }
+                    if (!overwrite) {
+                        // Re-resolve a free name at move time in case it appeared meanwhile.
+                        int counter = 1;
+                        while (Files.exists(targetFile)) {
+                            String baseName = fileName.contains(".") ? fileName.substring(0, fileName.lastIndexOf('.')) : fileName;
+                            String ext = fileName.contains(".") ? fileName.substring(fileName.lastIndexOf('.')) : "";
+                            targetFile = targetFolder.resolve(baseName + "_" + counter + ext);
+                            counter++;
+                        }
+                    }
+                    AtomicFileWriter.moveIntoPlace(tmp, targetFile, overwrite);
+                } finally {
+                    Files.deleteIfExists(tmp);
                 }
 
                 LOGGER.info("Successfully downloaded {} to {}", fileName, targetFile);
@@ -291,7 +406,8 @@ public class GitHubAPI {
         StringBuilder result = new StringBuilder();
         for (char c : path.toCharArray()) {
             if (c == '/') result.append('/');
-            else result.append(URLEncoder.encode(String.valueOf(c), StandardCharsets.UTF_8));
+            // URLEncoder is for form data: it emits '+' for space, which is wrong in a URL path.
+            else result.append(URLEncoder.encode(String.valueOf(c), StandardCharsets.UTF_8).replace("+", "%20"));
         }
         return result.toString();
     }

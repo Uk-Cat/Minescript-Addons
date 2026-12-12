@@ -12,7 +12,7 @@ public class MinescriptAddonsMenu implements ModMenuApi {
         return parent -> {
             ModConfig config = MinescriptAddonsMod.getConfig();
             if (!config.isDisclaimerAccepted()) {
-                return new DisclaimerScreen(new AddonManagerScreen(parent), config);
+                return new DisclaimerScreen(new AddonManagerScreen(parent), parent, config);
             }
             return new AddonManagerScreen(parent);
         };

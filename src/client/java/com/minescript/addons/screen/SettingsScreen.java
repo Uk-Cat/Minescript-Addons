@@ -19,6 +19,9 @@ public class SettingsScreen extends Screen {
     private final ModConfig config;
     private final Runnable onRefresh;
     private String customPath;
+    private int contentX = 0;
+    private int labelY = 30;
+    private int restoreLabelY = -1;
 
     protected SettingsScreen(Screen parent, ModConfig config, Runnable onRefresh) {
         super(Component.translatable("text.minescript-addons.settings_title"));
@@ -33,26 +36,33 @@ public class SettingsScreen extends Screen {
         super.init();
         clearWidgets();
 
-        int centerX = width / 2;
-        int baseY = height / 2 - 40;
+        // Centered, height-aware layout: the whole content block (label -> restore button)
+        // is centered vertically and toggle spacing compresses on short windows,
+        // so nothing is cut off at small GUI heights. Width clamps to the window.
+        int btnW = Math.min(300, Math.max(160, width - 16));
+        contentX = (width - btnW) / 2;
+        int step = Math.max(20, Math.min(24, (height - 168) / 5));
+        int contentH = 138 + 5 * step;
+        labelY = Math.max(30, (height - contentH) / 2);
+        int folderY = labelY + 18;
 
         String displayPath = customPath.isEmpty() ? "minescript" : customPath;
         addRenderableWidget(Button.builder(
             Component.literal(displayPath),
             btn -> pickFolder()
-        ).bounds(centerX - 150, baseY - 10, 220, 20).build());
+        ).bounds(contentX, folderY, btnW - 80, 20).build());
 
         addRenderableWidget(Button.builder(
             Component.literal("Open"),
             btn -> openFolder(ScriptManager.getScriptFolder(customPath))
-        ).bounds(centerX + 80, baseY - 10, 70, 20).build());
+        ).bounds(contentX + btnW - 70, folderY, 70, 20).build());
 
         addRenderableWidget(Button.builder(
             Component.translatable("text.minescript-addons.back"),
             btn -> onClose()
         ).bounds(width - 70, 8, 60, 20).build());
 
-        int toggleY = baseY + 40;
+        int toggleY = labelY + 68;
         addRenderableWidget(Button.builder(
             Component.translatable("text.minescript-addons.show_addons_button",
                 config.isShowAddonsButton()
@@ -62,7 +72,7 @@ public class SettingsScreen extends Screen {
                 config.setShowAddonsButton(!config.isShowAddonsButton());
                 init();
             }
-        ).bounds(centerX - 150, toggleY, 300, 20).build());
+        ).bounds(contentX, toggleY, btnW, 20).build());
 
         addRenderableWidget(Button.builder(
             Component.translatable("text.minescript-addons.show_folder_button",
@@ -73,7 +83,7 @@ public class SettingsScreen extends Screen {
                 config.setShowFolderButton(!config.isShowFolderButton());
                 init();
             }
-        ).bounds(centerX - 150, toggleY + 24, 300, 20).build());
+        ).bounds(contentX, toggleY + step, btnW, 20).build());
 
         addRenderableWidget(Button.builder(
             Component.translatable("text.minescript-addons.show_add_repo_button",
@@ -84,7 +94,7 @@ public class SettingsScreen extends Screen {
                 config.setShowAddRepoButton(!config.isShowAddRepoButton());
                 init();
             }
-        ).bounds(centerX - 150, toggleY + 48, 300, 20).build());
+        ).bounds(contentX, toggleY + 2 * step, btnW, 20).build());
 
         addRenderableWidget(Button.builder(
             Component.translatable("text.minescript-addons.auto_copy_to_clipboard",
@@ -95,7 +105,7 @@ public class SettingsScreen extends Screen {
                 config.setAutoCopyToClipboard(!config.isAutoCopyToClipboard());
                 init();
             }
-        ).bounds(centerX - 150, toggleY + 72, 300, 20).build());
+        ).bounds(contentX, toggleY + 3 * step, btnW, 20).build());
 
         addRenderableWidget(Button.builder(
             Component.translatable("text.minescript-addons.auto_detect_python",
@@ -116,26 +126,32 @@ public class SettingsScreen extends Screen {
                     init();
                 }
             }
-        ).bounds(centerX - 150, toggleY + 96, 300, 20).build());
+        ).bounds(contentX, toggleY + 4 * step, btnW, 20).build());
 
-        int restoreY = toggleY + 152;
-        restoreLabelY = restoreY;
-        restoreY += 18;
+        addRenderableWidget(Button.builder(
+            Component.literal("Choose Python interpreter\u2026"),
+            btn -> {
+                if (minecraft != null) {
+                    minecraft.setScreen(new PythonPickerScreen(this));
+                }
+            }
+        ).bounds(contentX, toggleY + 5 * step, btnW, 20).build());
+
+        restoreLabelY = toggleY + 5 * step + 32;
+        int restoreY = restoreLabelY + 18;
 
         addRenderableWidget(Button.builder(
             Component.translatable("text.minescript-addons.restore"),
             btn -> {
                 btn.active = false;
-                ModConfig.refreshCuratedRepos().whenComplete((repos, error) -> {
+                ModConfig.restoreCuratedRepos().whenComplete((repos, error) -> {
                     if (minecraft != null) {
                         minecraft.execute(this::init);
                     }
                 });
             }
-        ).bounds(centerX - 150, restoreY, 300, 20).build());
+        ).bounds(contentX, restoreY, btnW, 20).build());
     }
-
-    private int restoreLabelY = -1;
 
     private void pickFolder() {
         String initialPath = customPath.isEmpty()
@@ -170,15 +186,12 @@ public class SettingsScreen extends Screen {
 
         gui.drawString(font, title, (width - font.width(title)) / 2, 12, 0xFFE0E0E0, false);
 
-        int centerX = width / 2;
-        int baseY = height / 2 - 40;
-
         gui.drawString(font, Component.translatable("text.minescript-addons.choose_location"),
-            centerX - 150, baseY - 28, 0xFFA0A0A0, false);
+            contentX, labelY, 0xFFA0A0A0, false);
 
         if (restoreLabelY >= 0) {
             gui.drawString(font, Component.translatable("text.minescript-addons.default_repos"),
-                centerX - 150, restoreLabelY, 0xFFA0A0A0, false);
+                contentX, restoreLabelY, 0xFFA0A0A0, false);
         }
 
         super.render(gui, mouseX, mouseY, delta);

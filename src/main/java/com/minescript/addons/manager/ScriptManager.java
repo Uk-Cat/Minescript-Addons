@@ -5,12 +5,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.List;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 public class ScriptManager {
     private static final Logger LOGGER = LoggerFactory.getLogger("minescript-addons");
@@ -28,19 +24,11 @@ public class ScriptManager {
         return folder;
     }
 
-    public static Path getScriptFolder() {
-        return getScriptFolder("");
-    }
-
     public static Path getMinescriptFolder() {
-        return getScriptFolder();
+        return getScriptFolder("");
     }
 
     public static boolean isScriptInstalled(String fileName, Path folder) {
         return Files.exists(folder.resolve(fileName));
-    }
-
-    public static boolean isScriptInstalled(String fileName) {
-        return isScriptInstalled(fileName, getMinescriptFolder());
     }
 }

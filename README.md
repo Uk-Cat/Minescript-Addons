@@ -29,3 +29,5 @@ You will need [ModMenu](https://modrinth.com/mod/modmenu) as a required dependen
 - Dictionary to allow for cross compatibility with scripts between 1.21.x and 26.1+
 
 The Mod is currently only made for 1.21.5 to 1.21.11 Fabric, other version may soon come however that is not guaranteed.
+
+Maintainer note: the root `URLS.json` is the curated list fetched from GitHub at runtime, while `src/main/resources/URLS.json` is the bundled first-run seed — keep the two in sync.

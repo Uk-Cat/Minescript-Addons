@@ -4,6 +4,8 @@ import com.google.gson.*;
 import com.minescript.addons.MinescriptAddonsMod;
 import com.minescript.addons.data.RepoEntry;
 import com.minescript.addons.download.GitHubAPI;
+import com.minescript.addons.manager.AtomicFileWriter;
+import com.minescript.addons.manager.FileHasher;
 import net.fabricmc.loader.api.FabricLoader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -53,58 +55,63 @@ public class ModConfig {
     private List<String> hiddenCuratedRepos = new ArrayList<>();
     private static List<RepoEntry> curatedReposCache = null;
 
-    /** @deprecated Repos now live in the single URLS.json store; use {@link #loadCuratedRepos()}. */
-    @Deprecated
-    public List<RepoEntry> getUserRepos() { return new ArrayList<>(); }
-    public List<String> getInstalledFiles() { return installedFiles; }
+    /**
+     * Single shared instance. Previously every load() parsed a fresh object, so two
+     * live instances could each save() their own stale snapshot and silently revert
+     * each other's changes (e.g. installedScripts).
+     */
+    private static volatile ModConfig INSTANCE = null;
+
     public java.util.Map<String, InstalledScript> getInstalledScripts() { return installedScripts; }
     public String getScriptFolder() { return scriptFolder; }
     public boolean isDisclaimerAccepted() { return disclaimerAccepted; }
-    public void setDisclaimerAccepted(boolean value) {
+    public synchronized void setDisclaimerAccepted(boolean value) {
         disclaimerAccepted = value;
         save();
     }
     public boolean isShowAddonsButton() { return showAddonsButton; }
     public boolean isShowFolderButton() { return showFolderButton; }
     public boolean isShowAddRepoButton() { return showAddRepoButton; }
-    public void setShowAddonsButton(boolean value) {
+    public synchronized void setShowAddonsButton(boolean value) {
         showAddonsButton = value;
         save();
     }
-    public void setShowFolderButton(boolean value) {
+    public synchronized void setShowFolderButton(boolean value) {
         showFolderButton = value;
         save();
     }
-    public void setShowAddRepoButton(boolean value) {
+    public synchronized void setShowAddRepoButton(boolean value) {
         showAddRepoButton = value;
         save();
     }
     public boolean isAutoCopyToClipboard() { return autoCopyToClipboard; }
-    public void setAutoCopyToClipboard(boolean value) {
+    public synchronized void setAutoCopyToClipboard(boolean value) {
         autoCopyToClipboard = value;
         save();
     }
     public boolean isAutoDetectPython() { return autoDetectPython; }
-    public void setAutoDetectPython(boolean value) {
+    public synchronized void setAutoDetectPython(boolean value) {
         autoDetectPython = value;
         save();
     }
-    public List<String> getHiddenCuratedRepos() { return hiddenCuratedRepos; }
-    /** @deprecated No longer used: repos live in the single URLS.json store. Kept for config compat. */
-    @Deprecated
-    public boolean isCuratedRepoHidden(String url) { return false; }
-    /** @deprecated Now just removes the URL from URLS.json; refresh re-pulls it from GitHub. */
-    @Deprecated
-    public void hideCuratedRepo(String url) {
-        removeRepoUrl(url);
+    private void tombstoneHiddenRepo(String url) {
+        if (url != null && !hiddenCuratedRepos.contains(url)) {
+            hiddenCuratedRepos.add(url);
+            save();
+        }
     }
-    /** @deprecated Now just re-adds the URL to URLS.json. Prefer {@link #refreshCuratedRepos()}. */
-    @Deprecated
-    public void restoreCuratedRepo(String url) {
-        addRepoUrl(url);
+    private void clearHiddenRepo(String url) {
+        if (url != null && hiddenCuratedRepos.remove(url)) {
+            save();
+        }
     }
-    public static void clearCuratedCache() { curatedReposCache = null; }
-    public void setScriptFolder(String value) {
+    private void clearAllHiddenRepos() {
+        if (!hiddenCuratedRepos.isEmpty()) {
+            hiddenCuratedRepos.clear();
+            save();
+        }
+    }
+    public synchronized void setScriptFolder(String value) {
         scriptFolder = value != null ? value : "";
         save();
     }
@@ -119,17 +126,8 @@ public class ModConfig {
         removeRepoUrl(url);
     }
 
-    public void markInstalled(String fileName) {
-        if (!installedFiles.contains(fileName)) {
-            installedFiles.add(fileName);
-            save();
-        }
-        installedScripts.putIfAbsent(fileName, new InstalledScript("", "", "", ""));
-        save();
-    }
-
     /** Record a download with its hashes so future update checks can compare. */
-    public void recordInstall(String fileName, String remoteSha, String localHash, String repoUrl, String downloadUrl) {
+    public synchronized void recordInstall(String fileName, String remoteSha, String localHash, String repoUrl, String downloadUrl) {
         if (fileName == null) return;
         if (!installedFiles.contains(fileName)) {
             installedFiles.add(fileName);
@@ -142,11 +140,6 @@ public class ModConfig {
         save();
     }
 
-    public String getStoredSha(String fileName) {
-        InstalledScript s = installedScripts.get(fileName);
-        return s != null ? s.getSha() : "";
-    }
-
     public boolean isUpdateAvailable(String fileName, String remoteSha) {
         if (remoteSha == null || remoteSha.isEmpty()) return false;
         InstalledScript s = installedScripts.get(fileName);
@@ -157,7 +150,30 @@ public class ModConfig {
         return !stored.equals(remoteSha);
     }
 
+    /** True when the on-disk file differs from the SHA-256 baseline recorded at install/update time. */
+    public boolean isLocallyModified(String fileName, Path scriptFolder) {
+        InstalledScript s = installedScripts.get(fileName);
+        if (s == null || s.getLocalHash().isEmpty() || scriptFolder == null) return false;
+        String current = FileHasher.sha256(scriptFolder.resolve(fileName));
+        return !current.isEmpty() && !current.equals(s.getLocalHash());
+    }
+
+    /** Returns the single shared instance, loading it from disk on first use. */
     public static ModConfig load() {
+        ModConfig local = INSTANCE;
+        if (local == null) {
+            synchronized (ModConfig.class) {
+                local = INSTANCE;
+                if (local == null) {
+                    local = loadFromDisk();
+                    INSTANCE = local;
+                }
+            }
+        }
+        return local;
+    }
+
+    private static ModConfig loadFromDisk() {
         ModConfig config = new ModConfig();
         if (Files.exists(CONFIG_PATH)) {
             try {
@@ -237,7 +253,7 @@ public class ModConfig {
         return config;
     }
 
-    public void save() {
+    public synchronized void save() {
         try {
             JsonObject json = new JsonObject();
 
@@ -282,8 +298,7 @@ public class ModConfig {
             }
             json.add("hiddenCuratedRepos", hiddenArr);
 
-            Files.createDirectories(CONFIG_PATH.getParent());
-            Files.writeString(CONFIG_PATH, GSON.toJson(json), StandardCharsets.UTF_8);
+            AtomicFileWriter.writeAtomically(CONFIG_PATH, GSON.toJson(json).getBytes(StandardCharsets.UTF_8));
         } catch (Exception e) {
             LOGGER.error("Failed to save config: {}", e.getMessage());
         }
@@ -303,11 +318,26 @@ public class ModConfig {
 
     /**
      * Refresh = refetch the remote URLS.json from GitHub and merge any missing URLs
-     * into the local working copy. Local-only entries are kept; deleted curated repos
-     * come back (restore). Offline the fetch fails and the local file is used as-is.
+     * into the local working copy. Local-only entries are kept. URLs the user
+     * explicitly deleted are tombstoned in {@code hiddenCuratedRepos} and are NOT
+     * resurrected. Offline the fetch fails and the local file is used as-is.
      */
     public static CompletableFuture<List<RepoEntry>> refreshCuratedRepos() {
+        return refreshCuratedReposInternal(false);
+    }
+
+    /**
+     * Like {@link #refreshCuratedRepos()} but first clears all deletion tombstones,
+     * restoring previously deleted curated repos. Used by the explicit Restore button.
+     */
+    public static CompletableFuture<List<RepoEntry>> restoreCuratedRepos() {
+        load().clearAllHiddenRepos();
+        return refreshCuratedReposInternal(true);
+    }
+
+    private static CompletableFuture<List<RepoEntry>> refreshCuratedReposInternal(boolean restoreHidden) {
         loadCuratedRepos();
+        Set<String> hidden = restoreHidden ? Set.of() : new LinkedHashSet<>(load().hiddenCuratedRepos);
         return GitHubAPI.fetchCuratedRepos().thenApply(fetched -> {
             if (fetched == null || fetched.isEmpty()) {
                 throw new IllegalStateException("Remote URLS.json unreachable or empty (offline?)");
@@ -316,7 +346,7 @@ public class ModConfig {
                 Set<String> urls = new LinkedHashSet<>();
                 for (RepoEntry r : curatedReposCache) urls.add(r.getUrl());
                 for (RepoEntry r : fetched) {
-                    if (!urls.contains(r.getUrl())) {
+                    if (!urls.contains(r.getUrl()) && !hidden.contains(r.getUrl())) {
                         urls.add(r.getUrl());
                         curatedReposCache.add(r);
                     }
@@ -331,6 +361,8 @@ public class ModConfig {
     /** Appends a repo URL to the local URLS.json working copy. */
     public static void addRepoUrl(String url) {
         if (url == null || url.isEmpty()) return;
+        // Manually re-adding a previously deleted repo clears its tombstone.
+        load().clearHiddenRepo(url);
         synchronized (ModConfig.class) {
             loadCuratedRepos();
             for (RepoEntry r : curatedReposCache) {
@@ -341,14 +373,16 @@ public class ModConfig {
         }
     }
 
-    /** Removes a repo URL from the local URLS.json working copy. */
+    /** Removes a repo URL from the local URLS.json working copy and tombstones it so refresh won't resurrect it. */
     public static void removeRepoUrl(String url) {
         if (url == null) return;
+        boolean changed;
         synchronized (ModConfig.class) {
             loadCuratedRepos();
-            boolean changed = curatedReposCache.removeIf(r -> r.getUrl().equals(url));
+            changed = curatedReposCache.removeIf(r -> r.getUrl().equals(url));
             if (changed) saveUrlsFile(collectUrls(curatedReposCache));
         }
+        if (changed) load().tombstoneHiddenRepo(url);
     }
 
     private static List<RepoEntry> readUrlsFile() {
@@ -437,8 +471,7 @@ public class ModConfig {
             JsonArray arr = new JsonArray();
             for (String u : urls) arr.add(u);
             json.add("repos", arr);
-            Files.createDirectories(URLS_PATH.getParent());
-            Files.writeString(URLS_PATH, GSON.toJson(json), StandardCharsets.UTF_8);
+            AtomicFileWriter.writeAtomically(URLS_PATH, GSON.toJson(json).getBytes(StandardCharsets.UTF_8));
         } catch (Exception e) {
             LOGGER.error("Failed to save local URLS.json: {}", e.getMessage());
         }

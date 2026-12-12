@@ -11,9 +11,10 @@ import java.security.MessageDigest;
 
 /**
  * Hashing helper for update detection.
- * Local files are hashed with SHA-256 (hex).
- * Remote files are tracked by the Git blob sha from the GitHub contents API
- * (fast path, no download needed) with SHA-256 fallback when sha is missing.
+ * Local files are hashed with SHA-256 (hex). The local hash is only ever compared
+ * against the SHA-256 baseline recorded at install time (local-edit detection);
+ * remote update checks compare Git blob SHAs from the GitHub API against Git
+ * blob SHAs stored at install time. The two hash types are never compared to each other.
  */
 public class FileHasher {
     private static final Logger LOGGER = LoggerFactory.getLogger("minescript-addons");
@@ -28,18 +29,7 @@ public class FileHasher {
         }
     }
 
-    public static String sha256(byte[] bytes) {
-        if (bytes == null) return "";
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            return toHex(digest.digest(bytes));
-        } catch (Exception e) {
-            LOGGER.warn("Failed to hash bytes: {}", e.getMessage());
-            return "";
-        }
-    }
-
-    public static String sha256(InputStream in) throws IOException {
+    private static String sha256(InputStream in) throws IOException {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             byte[] buffer = new byte[8192];

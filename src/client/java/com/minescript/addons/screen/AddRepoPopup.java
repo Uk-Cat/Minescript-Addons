@@ -3,7 +3,6 @@ package com.minescript.addons.screen;
 import com.minescript.addons.config.ModConfig;
 import com.minescript.addons.data.RepoEntry;
 import com.minescript.addons.download.GitHubAPI;
-import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;

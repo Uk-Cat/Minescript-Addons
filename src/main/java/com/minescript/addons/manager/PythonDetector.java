@@ -117,6 +117,30 @@ public final class PythonDetector {
         });
     }
 
+    /** Discover + rank interpreters off-thread, for the manual picker UI. Never throws. */
+    public static CompletableFuture<List<Candidate>> discoverRankedAsync() {
+        return CompletableFuture.supplyAsync(() ->
+            isWindows() ? rankedWindows(discoverWindows()) : rankedUnix(discoverUnix()));
+    }
+
+    /** Apply a user-picked interpreter to config.txt off-thread. Never throws. */
+    public static CompletableFuture<Result> applyCandidateAsync(Candidate best, List<Candidate> ranked) {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                Path config = resolveConfigTxt();
+                if (!Files.isRegularFile(config)) {
+                    return new Result(Status.SKIPPED_NO_CONFIG, null, null, "config.txt not present");
+                }
+                writePython(config, best, ranked);
+                return new Result(Status.UPDATED, best.path(),
+                    readCurrentPython(config).orElse(null), best.path().toString());
+            } catch (Exception e) {
+                LOGGER.warn("Python picker apply failed: {}", e.getMessage());
+                return new Result(Status.FAILED, best.path(), null, e.getMessage());
+            }
+        });
+    }
+
     /** Synchronous detect-and-fix. Safe to call off-thread only (runs subprocesses). */
     public static Result fixIfNeeded() {
         Path config = resolveConfigTxt();
@@ -290,8 +314,12 @@ public final class PythonDetector {
                 insertAt += 1;
             }
         }
-        Files.createDirectories(config.getParent());
-        Files.write(config, lines, StandardCharsets.UTF_8);
+        StringBuilder content = new StringBuilder();
+        String sep = System.lineSeparator();
+        for (String line : lines) {
+            content.append(line).append(sep);
+        }
+        AtomicFileWriter.writeAtomically(config, content.toString().getBytes(StandardCharsets.UTF_8));
     }
 
     /** Lines our writer owns: the marker, the alternatives header, and commented alternatives. */
@@ -472,11 +500,6 @@ public final class PythonDetector {
         return out;
     }
 
-    static Candidate selectBestWindows(List<Candidate> candidates) {
-        List<Candidate> ranked = rankedWindows(candidates);
-        return ranked.isEmpty() ? null : ranked.get(0);
-    }
-
     /** Real installs first, then Store installs; highest version wins inside each bucket. */
     static List<Candidate> rankedWindows(List<Candidate> candidates) {
         List<Candidate> real = new ArrayList<>();
@@ -573,11 +596,6 @@ public final class PythonDetector {
             out.add(new Candidate(p, probeVersionSafe(p), false));
         }
         return out;
-    }
-
-    static Candidate selectBestUnix(List<Candidate> candidates) {
-        List<Candidate> ranked = rankedUnix(candidates);
-        return ranked.isEmpty() ? null : ranked.get(0);
     }
 
     static List<Candidate> rankedUnix(List<Candidate> candidates) {

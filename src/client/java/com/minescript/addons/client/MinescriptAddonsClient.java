@@ -7,6 +7,7 @@ import com.minescript.addons.manager.ScriptManager;
 import com.minescript.addons.mixin.ScreenAccessor;
 import com.minescript.addons.screen.AddRepoPopup;
 import com.minescript.addons.screen.AddonManagerScreen;
+import com.minescript.addons.screen.DisclaimerScreen;
 import com.minescript.addons.screen.ImageButton;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
@@ -25,7 +26,6 @@ public class MinescriptAddonsClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         ModCommands.register();
-        MinescriptErrorHandler.register();
         runPythonAutoDetectOnce();
 
         ScreenEvents.AFTER_INIT.register((client, screen, scaledWidth, scaledHeight) -> {
@@ -39,7 +39,9 @@ public class MinescriptAddonsClient implements ClientModInitializer {
                 ((ScreenAccessor) screen).invokeAddRenderableWidget(new ImageButton(
                     leftX, baseY + 24, 22, 22,
                     Identifier.fromNamespaceAndPath("minescript-addons", "textures/gui/addons.png"),
-                    () -> client.setScreen(new AddonManagerScreen((PauseScreen) screen))
+                    () -> client.setScreen(config.isDisclaimerAccepted()
+                ? new AddonManagerScreen((PauseScreen) screen)
+                : new DisclaimerScreen(new AddonManagerScreen((PauseScreen) screen), (PauseScreen) screen, config))
                 ));
             }
 
